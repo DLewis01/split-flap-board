@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ABC News Flipboard</title>
+
+<style>
+
+:root {
+    --background: #444;
+    --tile-background: #000;
+    --tile-colour: #fff;
+    --tile-size: calc((100vw - 16px) / 15);
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    padding: 8px;
+    background: var(--background);
+    font-family: 'Roboto', Arial, sans-serif;
+}
+
+/* =========================================
+   FLIPBOARD LAYOUT
+========================================= */
+
+#departureBoard {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    gap: 9px;
+}
+
+.departure-board {
+    display: grid;
+    grid-template-columns: repeat(15, minmax(0, 1fr));
+    width: 100%;
+}
+
+/* =========================================
+   INDIVIDUAL CHARACTER BOARD
+========================================= */
+
+.letter {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+
+    width: 100%;
+    height: var(--tile-size);
+
+    background: #000;
+    color: #fff;
+
+    text-align: center;
+    overflow: hidden;
+
+    border-right: 1px solid #444;
+}
+
+/* Original flipboard character positioning */
+
+.letter::before,
+.letter::after {
+    content: attr(data-char);
+
+    display: block;
+    flex-shrink: 0;
+
+    width: 100%;
+
+    background: #000;
+    color: #fff;
+
+    font-size: calc(var(--tile-size) * 0.88);
+    font-weight: 400;
+
+    line-height: var(--tile-size);
+
+    white-space: pre;
+    overflow: hidden;
+
+    backface-visibility: hidden;
+    transform-style: preserve-3d;
+}
+
+/* Upper character half */
+
+.letter::before {
+    height: 50%;
+
+    border-bottom: 1px solid rgba(255,255,255,0.3);
+
+    z-index: 20;
+}
+
+/* Lower character half */
+
+.letter::after {
+    height: var(--tile-size);
+
+    margin-top: calc(var(--tile-size) * -0.5);
+
+    z-index: 10;
+}
+
+/* =========================================
+   FLIP ANIMATION
+========================================= */
+
+.letter.flipping::before {
+    animation: topFlip 80ms ease-in-out;
+}
+
+.letter.flipping::after {
+    animation: bottomFlip 80ms ease-in-out;
+}
+
+@keyframes topFlip {
+    0%   { transform: rotateX(0deg); }
+    50%  { transform: rotateX(-90deg); }
+    100% { transform: rotateX(0deg); }
+}
+
+@keyframes bottomFlip {
+    0%   { transform: rotateX(0deg); }
+    50%  { transform: rotateX(90deg); }
+    100% { transform: rotateX(0deg); }
+}
+
+
+#weatherToggle {
+    position: fixed;
+    right: 14px;
+    bottom: 14px;
+    z-index: 1000;
+    padding: 9px 15px;
+    border: 1px solid #777;
+    border-radius: 3px;
+    background: #111;
+    color: #fff;
+    font: 14px Arial, sans-serif;
+    cursor: pointer;
+}
+
+#weatherToggle:hover { background: #292929; }
+
+</style>
+</head>
+
+<body>
+
+<div id="departureBoard"></div>
+<button id="weatherToggle" type="button">WEATHER</button>
+
+<script>
+
+// ==================================================
+// CONFIGURATION
+// ==================================================
+
+const RSS_URL =
+    "https://www.abc.net.au/news/feed/51120/rss.xml";
+
+const API_URL =
+    "https://api.rss2json.com/v1/api.json?rss_url=" +
+    encodeURIComponent(RSS_URL);
+
+// BBC Weather — Sydney three-day forecast
+const WEATHER_RSS_URL =
+    "https://weather-broker-cdn.api.bbci.co.uk/en/forecast/rss/3day/2147714";
+
+const WEATHER_API_URL =
+    "https://api.rss2json.com/v1/api.json?rss_url=" +
+    encodeURIComponent(WEATHER_RSS_URL);
+
+const IGNORE_CATEGORIES = [
+    "sport",
+    "sports"
+];
+
+//const REFRESH_INTERVAL = 5 * 60 * 1000; // 5 min
+const REFRESH_INTERVAL =     60 * 1000; // 1 min
+
+
+// Board dimensions
+
+const BOARDS_PER_LINE = 15;
+const MAX_ROWS = 9;
+
+// Character sequence
+
+const CHARACTER_SEQUENCE =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ";
+
+// Animation timing
+
+const FLIP_SPEED = 55;
+const CHARACTER_STAGGER = 8;
+
+
+// ==================================================
+// STATE
+// ==================================================
+
+let currentStoryID = null;
+let animationTimers = [];
+
+
+// ==================================================
+// AUDIO SYSTEM
+// ==================================================
+
+let audioContext = null;
+let flipSampleBuffer = null;
+let audioEnabled = false;
+
+const FLIP_SAMPLE_BASE64 = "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";
+
+function initialiseAudio() {
+
+    if (audioContext) return;
+
+    const AudioContextClass =
+        window.AudioContext || window.webkitAudioContext;
+
+    if (!AudioContextClass) return;
+
+    audioContext = new AudioContextClass();
+
+    // Decode the short mechanical flip extracted from the supplied recording.
+    try {
+        const binary = atob(FLIP_SAMPLE_BASE64);
+        const bytes = new Uint8Array(binary.length);
+
+        for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+        }
+
+        audioContext.decodeAudioData(bytes.buffer).then(buffer => {
+            flipSampleBuffer = buffer;
+        }).catch(error => {
+            console.warn("Could not decode flip sound:", error);
+        });
+    } catch (error) {
+        console.warn("Could not prepare flip sound:", error);
+    }
+}
+
+
+// Called directly by the browser's user-gesture events.
+// Do not wait for the RSS request before resuming the audio context.
+// Called directly by the browser's user-gesture events.
+// Do not wait for the RSS request before resuming the audio context.
+function unlockAudio() {
+
+    initialiseAudio();
+
+    if (!audioContext) return;
+
+    try {
+
+        if (audioContext.state !== "running") {
+            const resumeResult = audioContext.resume();
+
+            if (resumeResult && typeof resumeResult.then === "function") {
+                resumeResult.then(() => {
+                    audioEnabled = audioContext.state === "running";
+                }).catch(error => {
+                    console.warn("Audio resume was blocked:", error);
+                });
+            }
+        } else {
+            audioEnabled = true;
+        }
+
+        // Start a silent source immediately inside the user gesture.
+        // This helps Safari unlock Web Audio before the asynchronous
+        // RSS fetch completes and the flip sounds are needed.
+        const silentBuffer = audioContext.createBuffer(
+            1,
+            1,
+            audioContext.sampleRate
+        );
+
+        const silentSource = audioContext.createBufferSource();
+        silentSource.buffer = silentBuffer;
+        silentSource.connect(audioContext.destination);
+        silentSource.start(0);
+
+    }
+    catch (error) {
+        console.warn("Audio unavailable:", error);
+    }
+
+}
+
+
+// Capture the gesture early, before the click handler starts fetching RSS.
+document.addEventListener("pointerdown", unlockAudio, true);
+document.addEventListener("keydown", unlockAudio, true);
+
+
+// ==================================================
+// MECHANICAL FLIP SOUND — SHORT CLICK-CLACK
+// ==================================================
+
+function playFlipSound() {
+
+    if (!audioContext || audioContext.state !== "running") {
+        audioEnabled = false;
+        return;
+    }
+
+    if (!flipSampleBuffer) return;
+
+    audioEnabled = true;
+
+    // Each board gets its own source, so several real clicks can overlap.
+    // Small playback-rate and volume variations make the repeated sound
+    // feel less like an identical loop.
+    const source = audioContext.createBufferSource();
+    const gain = audioContext.createGain();
+    const now = audioContext.currentTime;
+
+    source.buffer = flipSampleBuffer;
+    source.playbackRate.value = 0.94 + Math.random() * 0.12;
+
+    gain.gain.setValueAtTime(0.62 + Math.random() * 0.18, now);
+
+    source.connect(gain);
+    gain.connect(audioContext.destination);
+
+    source.start(now);
+    source.stop(now + (flipSampleBuffer.duration / source.playbackRate.value) + 0.01);
+
+    source.onended = () => {
+        source.disconnect();
+        gain.disconnect();
+    };
+}
+
+
+// LOAD AND SORT RSS FEED
+// ==================================================
+
+let cachedStories = [];
+let currentStoryIndex = -1;
+let latestFeedStoryID = null;
+let weatherHeadline = "";
+let weatherMode = false;
+
+function getStoryID(story) {
+    return story.guid || story.link || story.title;
+}
+
+async function fetchEligibleStories() {
+
+    const response = await fetch(API_URL, {
+        cache: "no-store"
+    });
+
+    if (!response.ok) {
+        throw new Error("RSS request failed");
+    }
+
+    const data = await response.json();
+
+    if (data.status !== "ok" ||
+        !data.items ||
+        data.items.length === 0) {
+
+        throw new Error("No RSS stories found");
+    }
+
+    // Sort newest first.
+    const items = data.items.slice().sort((a, b) => {
+        return new Date(b.pubDate) - new Date(a.pubDate);
+    });
+
+    // Exclude unwanted categories.
+    return items.filter(story => {
+
+        const categories = (story.categories || [])
+            .map(category =>
+                String(category).toLowerCase().trim()
+            );
+
+        return !categories.some(category =>
+            IGNORE_CATEGORIES.some(ignored =>
+                category === ignored.toLowerCase()
+            )
+        );
+
+    });
+}
+
+async function refreshWeather() {
+    try {
+        const response = await fetch(WEATHER_API_URL, { cache: "no-store" });
+        if (!response.ok) throw new Error("BBC Weather RSS request failed");
+
+        const data = await response.json();
+        if (data.status !== "ok" || !Array.isArray(data.items)) {
+            throw new Error("No BBC Weather RSS items found");
+        }
+
+        // Select the RSS item whose title begins with "Today".
+        const todayItem = data.items.find(item =>
+            /^Today\b/i.test(String(item.title || "").trim())
+        );
+
+        if (!todayItem) throw new Error('No weather item beginning with "Today"');
+
+        weatherHeadline = String(todayItem.title).trim();
+        if (weatherMode) displayHeadline(weatherHeadline);
+    } catch (error) {
+        console.error("BBC Weather RSS:", error);
+    }
+}
+
+function setWeatherMode(enabled) {
+    weatherMode = enabled;
+    const button = document.getElementById("weatherToggle");
+    button.textContent = weatherMode ? "NEWS" : "WEATHER";
+
+    if (weatherMode) {
+        if (weatherHeadline) displayHeadline(weatherHeadline);
+        else refreshWeather();
+    } else if (cachedStories.length) {
+        displayStoryAtIndex(currentStoryIndex < 0 ? 0 : currentStoryIndex);
+    }
+}
+
+function displayStoryAtIndex(index) {
+
+    if (!cachedStories.length) return;
+
+    currentStoryIndex =
+        ((index % cachedStories.length) + cachedStories.length) % cachedStories.length;
+
+    const story = cachedStories[currentStoryIndex];
+    currentStoryID = getStoryID(story);
+
+    // Keep background news refreshes from replacing the board in weather mode.
+    if (!weatherMode) displayHeadline(story.title);
+}
+
+// Each manual click advances through the cached stories in newest-first
+// order. When the end is reached, the sequence wraps to the newest story.
+function showNextStory() {
+
+    if (!cachedStories.length) {
+        refreshStories(true);
+        return;
+    }
+
+    displayStoryAtIndex(currentStoryIndex + 1);
+}
+
+// Fetch the feed. On the first load, or when a genuinely newer story appears,
+// show the newest story. Otherwise preserve the story selected by manual clicks.
+async function refreshStories(showNewestIfUninitialised = false) {
+
+    try {
+
+        const stories = await fetchEligibleStories();
+
+        if (stories.length === 0) {
+            throw new Error("No stories after filtering");
+        }
+
+        const previousStoryID = currentStoryID;
+        const newestStoryID = getStoryID(stories[0]);
+        const isFirstLoad = latestFeedStoryID === null;
+        const hasNewLatestStory =
+            !isFirstLoad && newestStoryID !== latestFeedStoryID;
+
+        cachedStories = stories;
+        latestFeedStoryID = newestStoryID;
+
+        if (isFirstLoad || hasNewLatestStory || showNewestIfUninitialised) {
+            displayStoryAtIndex(0);
+            return;
+        }
+
+        // Keep the currently displayed story aligned if the feed list changes.
+        const existingIndex = cachedStories.findIndex(
+            story => getStoryID(story) === previousStoryID
+        );
+
+        if (existingIndex !== -1) {
+            currentStoryIndex = existingIndex;
+        } else if (currentStoryIndex >= cachedStories.length) {
+            currentStoryIndex = cachedStories.length - 1;
+        }
+
+    }
+    catch (error) {
+
+        console.error("ABC News RSS:", error);
+
+    }
+
+}
+
+// ==================================================
+// WRAP HEADLINE INTO LINES
+// ==================================================
+
+function wrapHeadline(headline) {
+
+    headline = String(headline || "")
+        .toUpperCase()
+        .replace(/[^A-Z0-9 ]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    const words = headline.split(" ");
+
+    const lines = [];
+    let currentLine = "";
+
+    for (const word of words) {
+
+        if (lines.length >= MAX_ROWS) break;
+
+        let remainingWord = word;
+
+        while (remainingWord.length > BOARDS_PER_LINE) {
+
+            if (currentLine.length > 0) {
+                lines.push(currentLine);
+                currentLine = "";
+            }
+
+            if (lines.length >= MAX_ROWS) break;
+
+            lines.push(
+                remainingWord.substring(0, BOARDS_PER_LINE)
+            );
+
+            remainingWord =
+                remainingWord.substring(BOARDS_PER_LINE);
+
+        }
+
+        if (lines.length >= MAX_ROWS) break;
+
+        if (!remainingWord) continue;
+
+        const addition = currentLine.length > 0
+            ? " " + remainingWord
+            : remainingWord;
+
+        if (currentLine.length + addition.length >
+            BOARDS_PER_LINE) {
+
+            if (currentLine.length > 0) {
+                lines.push(currentLine);
+            }
+
+            currentLine = remainingWord;
+
+        } else {
+
+            currentLine += addition;
+
+        }
+
+    }
+
+    if (currentLine.length > 0 &&
+        lines.length < MAX_ROWS) {
+
+        lines.push(currentLine);
+
+    }
+
+    return lines;
+
+}
+
+
+// ==================================================
+// DISPLAY HEADLINE
+// ==================================================
+
+function displayHeadline(title) {
+
+    const headline = String(title || "")
+        .toUpperCase()
+        .replace(/[^A-Z0-9 ]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    if (!headline) return;
+
+    // Cancel pending flips, but keep the existing tiles and their characters.
+    // This lets the next headline replace the previous one in place.
+    animationTimers.forEach(timer => clearTimeout(timer));
+    animationTimers = [];
+
+    const board = document.getElementById("departureBoard");
+    const lines = wrapHeadline(headline);
+
+    // Always pad to all nine rows so every one of the 135 positions has a
+    // destination character. Positions beyond the new headline become spaces.
+    while (lines.length < MAX_ROWS) {
+        lines.push("");
+    }
+
+    // Build the 135 tiles only once. On later headlines, reuse them so each
+    // character flips from its current character to its new destination.
+    if (board.children.length !== MAX_ROWS) {
+        board.innerHTML = "";
+
+        for (let rowIndex = 0; rowIndex < MAX_ROWS; rowIndex++) {
+            const row = document.createElement("div");
+            row.className = "departure-board";
+            board.appendChild(row);
+
+            for (let columnIndex = 0; columnIndex < BOARDS_PER_LINE; columnIndex++) {
+                const tile = document.createElement("span");
+                tile.className = "letter";
+                tile.dataset.char = "A";
+                row.appendChild(tile);
+            }
+        }
+    }
+
+    let globalIndex = 0;
+
+    for (let rowIndex = 0; rowIndex < MAX_ROWS; rowIndex++) {
+        const row = board.children[rowIndex];
+
+        for (let columnIndex = 0; columnIndex < BOARDS_PER_LINE; columnIndex++) {
+            const tile = row.children[columnIndex];
+            const character = lines[rowIndex][columnIndex] || " ";
+            const targetPosition = CHARACTER_SEQUENCE.indexOf(character);
+
+            // If a previous flip was interrupted, start cleanly from the
+            // character currently showing on that tile.
+            tile.classList.remove("flipping");
+
+            const delay = globalIndex * CHARACTER_STAGGER;
+            const timer = setTimeout(() => {
+                flipCharacter(tile, targetPosition);
+            }, delay);
+
+            animationTimers.push(timer);
+            globalIndex++;
+        }
+    }
+
+}
+
+
+// ==================================================
+// FLIP INDIVIDUAL CHARACTER
+// ==================================================
+
+function flipCharacter(tile, targetPosition) {
+
+    const sequenceLength = CHARACTER_SEQUENCE.length;
+    let position = CHARACTER_SEQUENCE.indexOf(tile.dataset.char || "A");
+
+    if (position < 0) position = 0;
+
+    // Work out how many forward flips are needed, wrapping from blank back
+    // to A when a new headline needs to occupy a previously unused position.
+    const stepsNeeded =
+        (targetPosition - position + sequenceLength) % sequenceLength;
+
+    if (stepsNeeded === 0) return;
+
+    let stepsTaken = 0;
+
+    function nextFlip() {
+
+        position = (position + 1) % sequenceLength;
+        stepsTaken++;
+
+        tile.dataset.char = CHARACTER_SEQUENCE[position];
+
+        // Trigger flip animation.
+        tile.classList.remove("flipping");
+        void tile.offsetWidth;
+        tile.classList.add("flipping");
+
+        // Sound on every character movement.
+        playFlipSound();
+
+        if (stepsTaken >= stepsNeeded) {
+            return;
+        }
+
+        const timer = setTimeout(nextFlip, FLIP_SPEED);
+        animationTimers.push(timer);
+    }
+
+    nextFlip();
+
+}
+
+// ==================================================
+// CLICK ANYWHERE TO ADVANCE TO THE NEXT STORY (TEST MODE)
+// ==================================================
+
+document.addEventListener("click", async () => {
+
+    if (weatherMode) return;
+    await unlockAudio();
+    showNextStory();
+
+});
+
+document.getElementById("weatherToggle").addEventListener("click", async event => {
+    event.stopPropagation();
+    await unlockAudio();
+    setWeatherMode(!weatherMode);
+});
+
+
+// ==================================================
+// INITIAL LOAD
+// ==================================================
+
+refreshStories(true);
+refreshWeather();
+
+
+// ==================================================
+// AUTOMATIC REFRESH — BOTH FEEDS EVERY FIVE MINUTES
+// ==================================================
+
+setInterval(() => {
+    refreshStories(false);
+    refreshWeather();
+}, REFRESH_INTERVAL);
+
+</script>
+
+</body>
+</html>
+
+
